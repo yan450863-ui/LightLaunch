@@ -86,10 +86,14 @@ internal static class Program
             Location = new Point(Screen.PrimaryScreen!.Bounds.Right + 100, 100) };
         form.TopLevel = false; form.FormBorderStyle = FormBorderStyle.None; form.MinimumSize = Size.Empty; form.Dock = DockStyle.Fill; host.Controls.Add(form); form.Show();
         using var timer = new System.Windows.Forms.Timer { Interval = 1500 };
+        Exception? uiFailure = null;
         timer.Tick += (_, _) => {
             timer.Stop();
+            try {
             var grid = (DataGridView)form.GetType().GetField("grid", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
-            Check(grid.Rows.Count == 4, "Main window shows complete software and standalone EXEs");
+            var shown = grid.Rows.Cast<DataGridViewRow>().Select(row => (SoftwareItem)row.Tag!).ToArray();
+            Check(shown.Count(value => value.DiscoveryWarning is null) == 4, "Main window shows four available software entries");
+            Check(shown.Any(value => value.Id == single.Id && value.DiscoveryWarning is not null), "Migration preserves the missing legacy EXE record for relocation");
             string output = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../..", "记录")); Directory.CreateDirectory(output);
             using var bitmap = new Bitmap(form.Width, form.Height); form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size)); bitmap.Save(Path.Combine(output, "新版主界面.png"));
             var rename = (Button)form.GetType().GetField("rename", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
@@ -102,9 +106,11 @@ internal static class Program
             ((Label)form.GetType().GetField("rootLabel", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!).Text = "软件文件夹";
             ((Label)form.GetType().GetField("selectedPath", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!).Text = "位置：软件文件夹 / YunX-Desktop";
             using var clean = new Bitmap(form.Width, form.Height); form.DrawToBitmap(clean, new Rectangle(Point.Empty, clean.Size)); clean.Save(Path.Combine(output, "公开示意.png"));
-            host.Close();
+            } catch (Exception error) { uiFailure = error; }
+            finally { host.Close(); }
         };
         host.Shown += (_, _) => timer.Start(); Application.Run(host);
+        if (uiFailure is not null) throw uiFailure;
         Console.WriteLine($"Directory checks: {passed} passed. Actual user programs were never executed or modified.");
     }
     sealed class Host : Form { protected override bool ShowWithoutActivation => true; }
