@@ -13,7 +13,7 @@ public sealed class SoftwareDetectionService
     {
         var candidates=new UninstallService().FindCandidates(item,records);
         if(records is not UninstallRegistrationList{ReadComplete:true})return new(new(AppKind.Unknown,null,false,"卸载记录未完整读取，暂不推断软件类型。"),candidates);
-        var fresh=new SoftwareItem{Name=item.Name,FolderPath=item.FolderPath,Preference=new AppPreference{EntryRelativePath=item.Preference.EntryRelativePath},CandidateEntries=item.CandidateEntries};
+        var fresh=new SoftwareItem{Name=item.Name,FolderPath=item.FolderPath,SingleFilePath=item.SingleFilePath,Preference=new AppPreference{EntryRelativePath=item.Preference.EntryRelativePath},CandidateEntries=item.CandidateEntries};
         var direct=UninstallService.ProposeDefault(fresh,records);
         if(direct.Kind==AppKind.Installed)return new(direct,candidates);
         if(migration is not null) {

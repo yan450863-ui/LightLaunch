@@ -4,7 +4,7 @@ using Microsoft.Win32;
 
 namespace LightLaunch;
 
-public sealed record MigrationPlan(string LibraryRoot,string SoftwareId,string TargetPath,string OriginalPath,string MainRelativePath,UninstallRegistration Registration,LibraryLayout Layout=LibraryLayout.Categorized);
+public sealed record MigrationPlan(string LibraryRoot,string SoftwareId,string TargetPath,string OriginalPath,string MainRelativePath,UninstallRegistration Registration,LibraryLayout Layout=LibraryLayout.Categorized,string? FileIdentity=null);
 public sealed record MigrationRecord(Guid Id,string LibraryRoot,string SoftwareId,string TargetPath,string OriginalPath,string MainRelativePath,
     UninstallRegistration Registration,string? JunctionIdentity,string State,DateTimeOffset CreatedAt);
 
@@ -60,11 +60,11 @@ public sealed class MigrationService
         EnsureNotRunning(target,original);
         EnsureNoServices(original);
         if(GetForItem(item) is not null) throw new IOException("此项目已经有迁入记录，请先核对现有兼容入口；当前不重复建立。");
-        return new(root,item.Id,target,original,Path.GetRelativePath(target,item.EntryPath),registration,item.Layout);
+        return new(root,item.Id,target,original,Path.GetRelativePath(target,item.EntryPath),registration,item.Layout,item.FileIdentity);
     }
     public MigrationRecord Commit(MigrationPlan plan,bool keepCompatibility=false)
     {
-        var item=new SoftwareItem {Id=plan.SoftwareId,Layout=plan.Layout,FolderPath=plan.TargetPath,Name=Path.GetFileName(plan.TargetPath),
+        var item=new SoftwareItem {Id=plan.SoftwareId,FileIdentity=plan.FileIdentity,Layout=plan.Layout,FolderPath=plan.TargetPath,Name=Path.GetFileName(plan.TargetPath),
             Preference=new AppPreference{EntryRelativePath=plan.MainRelativePath}};
         var checkedPlan=Prepare(plan.LibraryRoot,item,plan.Registration,plan.OriginalPath);
         var record=new MigrationRecord(Guid.NewGuid(),checkedPlan.LibraryRoot,checkedPlan.SoftwareId,checkedPlan.TargetPath,checkedPlan.OriginalPath,
@@ -205,8 +205,8 @@ public sealed class MigrationService
         if(!CanRecycleRemainder(root,item))throw new IOException("尚未确认原产品登记已移除，不能清理迁入目录。");
         var record=GetForItem(item)!;EnsureNotRunning(item.FolderPath,record.OriginalPath);
         // Explicit post-uninstall folder recycling; does not change the saved Installed classification.
-        var folder=new SoftwareItem{Id=item.Id,Layout=item.Layout,FolderPath=item.FolderPath,Preference=new AppPreference{Kind=AppKind.Portable}};
-        new UninstallService().RecyclePortable(root,folder);
+        var folder=new SoftwareItem{Id=item.Id,FileIdentity=item.FileIdentity,Layout=item.Layout,FolderPath=item.FolderPath,Preference=new AppPreference{Kind=AppKind.Portable}};
+        new UninstallService().RecyclePortable(item.Layout==LibraryLayout.Located?item.FolderPath:root,folder);
     }
     public string FinishUninstall(string root,SoftwareItem item)
     {

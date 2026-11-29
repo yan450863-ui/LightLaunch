@@ -73,6 +73,7 @@ internal sealed class UninstallDialog : Form
     private readonly ListBox registrations = new() { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly TextBox details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Palette.Surface };
     private readonly List<UninstallRegistration> options;
+    private readonly bool singleFile;
     public AppKind ChosenKind => kind.SelectedIndex == 1 ? AppKind.Portable : kind.SelectedIndex == 2 ? AppKind.Installed : AppKind.Unknown;
     public UninstallRegistration? Registration => ChosenKind == AppKind.Installed && registrations.SelectedItem is RegistrationOption option ? option.Value : null;
     private sealed record RegistrationOption(UninstallRegistration Value)
@@ -83,6 +84,7 @@ internal sealed class UninstallDialog : Form
 
     public UninstallDialog(SoftwareItem item,List<UninstallRegistration> candidates,List<UninstallRegistration> all,UninstallProposal proposal)
     {
+        singleFile = item.IsSingleFile;
         options = candidates.ToList();
         string? selectedRegistryId = proposal.Registration?.Id;
         if (proposal.Registration is { } proposed && !options.Any(value => value.Id == proposed.Id)) options.Insert(0, proposed);
@@ -92,9 +94,9 @@ internal sealed class UninstallDialog : Form
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         foreach (int h in new[] { 30, 112, 52 }) body.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         body.Controls.Add(new Label { Text = proposal.Kind==AppKind.Unknown?"请选择卸载方式":"卸载方式", Dock = DockStyle.Fill });
-        kind.Items.AddRange(new object[] { "待确认", "文件夹回收", "正规卸载程序" });
+        kind.Items.AddRange(new object[] { "待确认", singleFile ? "仅回收 EXE" : "文件夹回收", "正规卸载程序" });
         body.Controls.Add(kind);
-        var explanation = new Label { Dock = DockStyle.Fill, ForeColor = Palette.Muted, Text = proposal.Kind==AppKind.Unknown?"未找到唯一匹配，请核对。":proposal.Kind==AppKind.Portable?"回收整个软件文件夹。":"将调用所选软件的卸载程序。" };
+        var explanation = new Label { Dock = DockStyle.Fill, ForeColor = Palette.Muted, Text = proposal.Kind==AppKind.Unknown?"未找到唯一匹配，请核对。":proposal.Kind==AppKind.Portable?singleFile?"仅回收所选 EXE，同目录其他文件保留。":"回收整个软件文件夹。":"将调用所选软件的卸载程序。" };
         var tip=new ToolTip();tip.SetToolTip(explanation,proposal.Reason);FormClosed+=(_,_)=>tip.Dispose();
         body.Controls.Add(explanation);
         var filterRow = new FlowLayoutPanel { Dock = DockStyle.Fill };
@@ -137,6 +139,6 @@ internal sealed class UninstallDialog : Form
     private void UpdateDetails()
     {
         var r = Registration;
-        details.Text = r == null ? ChosenKind==AppKind.Portable?"将整个软件文件夹移入回收站，包含其中的配置和个人数据。":"尚未匹配到唯一卸载记录。" : $"名称：{r.DisplayName}\r\n发布者：{r.Publisher ?? "未提供"}\r\n安装目录：{r.InstallLocation ?? "未提供"}\r\n卸载命令：{r.Command}";
+        details.Text = r == null ? ChosenKind==AppKind.Portable?singleFile?"仅将所选 EXE 移入回收站，同目录其他文件保留。":"将整个软件文件夹移入回收站，包含其中的配置和个人数据。":"尚未匹配到唯一卸载记录。" : $"名称：{r.DisplayName}\r\n发布者：{r.Publisher ?? "未提供"}\r\n安装目录：{r.InstallLocation ?? "未提供"}\r\n卸载命令：{r.Command}";
     }
 }

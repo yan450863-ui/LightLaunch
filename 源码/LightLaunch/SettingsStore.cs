@@ -118,6 +118,19 @@ public sealed class SettingsStore
         }
     }
 
+    public void BackupBeforeLocationUpgrade()
+    {
+        lock (_saveLock)
+        {
+            if (Settings.LocationsVersion >= 1 || !File.Exists(_writePath)) return;
+            string backup = Path.Combine(_dataDirectory, "升级备份", "位置管理");
+            Directory.CreateDirectory(backup);
+            byte[] bytes = File.ReadAllBytes(_writePath);
+            string path = Path.Combine(backup, "settings-" + Convert.ToHexString(SHA256.HashData(bytes))[..16] + ".json");
+            if (!File.Exists(path)) File.WriteAllBytes(path, bytes);
+        }
+    }
+
     private static LauncherSettings ReadSettings(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -136,6 +149,8 @@ public sealed class SettingsStore
             if (!string.IsNullOrWhiteSpace(pair.Value)) identities[pair.Key] = pair.Value;
         settings.FolderIdentities = identities;
         settings.PreviousLocations = new Dictionary<string, string>(settings.PreviousLocations ?? new(), StringComparer.OrdinalIgnoreCase);
+        settings.Locations = new Dictionary<string, SoftwareLocation>(settings.Locations ?? new(), StringComparer.OrdinalIgnoreCase);
+        settings.IgnoredLocations ??= new();
         foreach (var key in settings.Apps.Keys.ToArray())
         {
             settings.Apps[key] ??= new AppPreference();

@@ -76,7 +76,7 @@ internal sealed class ShortcutRepairDialog : Form
                             if (mapped is not null && File.Exists(mapped)) matches.Add(mapped);
                         }
                         // A previous library root is established only by another known item identity.
-                        if (settings.Layout == LibraryLayout.Direct && settings.LibraryRoot is string currentRoot)
+                        if (item.Layout != LibraryLayout.Located && settings.Layout == LibraryLayout.Direct && settings.LibraryRoot is string currentRoot)
                         {
                             foreach (var known in settings.FolderIdentities.Where(p => items.Any(i => i.Id == p.Value)))
                             {

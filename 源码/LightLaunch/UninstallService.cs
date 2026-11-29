@@ -191,7 +191,7 @@ public sealed class UninstallService
             throw new InvalidOperationException("只有明确标记为便携软件的项目才能移入回收站；未识别到卸载程序不代表便携版。");
         if (item.IsSingleFile) { RecycleSingleFile(libraryRoot, item); return; }
         var folder = Path.GetFullPath(item.FolderPath);
-        var snapshot = new SoftwareItem { Id = item.Id, FolderPath = folder, Layout = item.Layout };
+        var snapshot = new SoftwareItem { Id = item.Id, FileIdentity = item.FileIdentity, FolderPath = folder, Layout = item.Layout };
         if (!LibraryService.IsCurrentSoftwareItem(libraryRoot, snapshot))
             throw new InvalidOperationException("软件文件夹已经移动或被替换，请刷新列表后重新核对。");
         ValidateRecycleTree(libraryRoot, folder, snapshot.Layout);
@@ -216,7 +216,10 @@ public sealed class UninstallService
     {
         if (item.SingleFilePath is not string path || !LibraryService.IsCurrentSoftwareItem(libraryRoot, item))
             throw new InvalidOperationException("单 EXE 已移动、被替换或不在当前软件目录中，本次未删除。");
-        var snapshot = new SoftwareItem { Id = item.Id, Layout = item.Layout, SingleFilePath = Path.GetFullPath(path), FolderPath = Path.GetFullPath(item.FolderPath) };
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (LibraryService.IsPathInside(windows, path) || LibraryService.IsPathInside(AppContext.BaseDirectory, path))
+            throw new IOException("系统或轻启程序文件不能按便携 EXE 删除。");
+        var snapshot = new SoftwareItem { Id = item.Id, FileIdentity = item.FileIdentity, Layout = item.Layout, SingleFilePath = Path.GetFullPath(path), FolderPath = Path.GetFullPath(item.FolderPath) };
         RecycleResidue(snapshot.SingleFilePath, () => {
             if (!LibraryService.IsCurrentSoftwareItem(libraryRoot, snapshot)) throw new IOException("单 EXE 在确认后已变化，本次未删除。");
         });
@@ -259,7 +262,7 @@ public sealed class UninstallService
         var score = 0;
         try
         {
-            if (!string.IsNullOrWhiteSpace(registration.InstallLocation) && Path.IsPathFullyQualified(registration.InstallLocation))
+            if (!item.IsSingleFile && !string.IsNullOrWhiteSpace(registration.InstallLocation) && Path.IsPathFullyQualified(registration.InstallLocation))
             {
                 var folder = Path.GetFullPath(item.FolderPath).TrimEnd('\\');
                 var install = Path.GetFullPath(registration.InstallLocation).TrimEnd('\\');
@@ -284,6 +287,16 @@ public sealed class UninstallService
     {
         try
         {
+            if (item.IsSingleFile)
+            {
+                // A shared parent (including a drive root) does not establish EXE ownership.
+                string? icon = IconExecutable(registration.DisplayIcon);
+                if (icon is not null && SameAbsolutePath(icon, item.SingleFilePath!)) return 100;
+                if (!string.IsNullOrWhiteSpace(registration.InstallLocation)
+                    && LibraryService.LibraryRootProblem(registration.InstallLocation) is null
+                    && LibraryService.IsPathInside(registration.InstallLocation, item.SingleFilePath!)) return 90;
+                return 0;
+            }
             int evidence;
             if (!string.IsNullOrWhiteSpace(registration.InstallLocation))
                 evidence = SameAbsolutePath(item.FolderPath, registration.InstallLocation) ? 100 : 0;

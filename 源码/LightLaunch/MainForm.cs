@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace LightLaunch;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private readonly SettingsStore store;
     private readonly string dataDirectory;
@@ -21,7 +21,6 @@ internal sealed class MainForm : Form
     private readonly CancellationTokenSource lifetime = new();
     private readonly DataGridView grid = new();
     private readonly ComboBox categories = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly ComboBox layoutMode = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox sortMode = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly TextBox search = new();
     private readonly Label rootLabel = new();
@@ -37,7 +36,10 @@ internal sealed class MainForm : Form
     private readonly string?[] displayedPictures = new string?[2];
     private readonly Label empty = new();
     private readonly Label listSummary = new();
-    private readonly Button chooseRoot = Palette.Button("选择软件根目录", false, 164);
+    private readonly Button chooseRoot = Palette.Button("集中目录", false, 110);
+    private readonly Button addSoftware = Palette.Button("添加软件", true, 126);
+    private readonly Button relocate = Palette.Button("重新定位", false, 108);
+    private readonly Button remove = Palette.Button("移出列表", false, 108);
     private readonly Button refresh = Palette.Button("刷新列表", false, 105);
     private readonly Button launch = Palette.Button("启动", true, 86);
     private readonly Button open = Palette.Button("打开文件夹", false, 126);
@@ -49,7 +51,7 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer watchTimer = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer processTimer = new() { Interval = 1000 };
     private FileSystemWatcher? watcher;
-    private bool scanning, polling, processingAction, updatingGrid, watcherDirty, closed, rootAvailable;
+    private bool scanning, polling, processingAction, updatingGrid, watcherDirty, closed;
     private bool migrationUninstallBusy;
     private bool launchStopsRunning;
     private ResidueHistoryDialog? activeResidueHistory;
@@ -68,13 +70,6 @@ internal sealed class MainForm : Form
         this.dataDirectory = dataDirectory;
         SuspendLayout();
         store = new SettingsStore(dataDirectory); pictureStore = new SoftwarePictures(dataDirectory); library = new LibraryService(store.Settings);
-        if (string.IsNullOrWhiteSpace(store.Settings.LibraryRoot))
-        {
-            store.Settings.LibraryRoot = Path.GetFullPath(Path.Combine(dataDirectory, "..", "软件文件夹"));
-            store.Settings.Layout = LibraryLayout.Direct;
-            Directory.CreateDirectory(store.Settings.LibraryRoot);
-            store.Save();
-        }
         LibraryRelocation.Recover(store.Settings, Path.GetFullPath(Path.Combine(dataDirectory, "..")));
         migration = new MigrationService(dataDirectory);
         residueCleanup=new ResidueCleanupService(dataDirectory);
@@ -89,8 +84,7 @@ internal sealed class MainForm : Form
         Load += (_, _) => Palette.FitWindow(this);
         Shown += async (_, _) => {
             if (store.LoadWarning is string warning) MessageBox.Show(this, warning, "配置提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            if (!string.IsNullOrWhiteSpace(store.Settings.LibraryRoot)) { ConfigureWatcher(); await ScanAsync(); }
-            else SetEmpty("选择软件根目录", "点击右上角选择目录。");
+            ConfigureWatcher(); await ScanAsync();
             watchTimer.Start(); processTimer.Start();
         };
         FormClosing += (_, e) => {
@@ -107,10 +101,13 @@ internal sealed class MainForm : Form
             bool due;
             lock (changesLock) due = watcherDirty && (DateTime.UtcNow - lastChange > TimeSpan.FromMilliseconds(1000) || DateTime.UtcNow - firstChange > TimeSpan.FromSeconds(4));
             if (!scanning && !processingAction && (due || DateTime.UtcNow - lastPeriodicScan > TimeSpan.FromSeconds(40)))
-            { if (store.Settings.LibraryRoot != null) await ScanAsync(); }
+            { await ScanAsync(due || store.Settings.ScanLibrary); }
         };
         processTimer.Tick += async (_, _) => await PollProcessesAsync();
         chooseRoot.Click += async (_, _) => await ChooseRootAsync();
+        addSoftware.Click += (_, _) => ShowAddMenu();
+        relocate.Click += async (_, _) => await RelocateAsync();
+        remove.Click += async (_, _) => await RemoveFromListAsync();
         refresh.Click += async (_, _) => await ScanAsync();
         launch.Click += async (_, _) => { if (launchStopsRunning) await StopAsync(); else await LaunchAsync(); };
         open.Click += (_, _) => OpenFolder(); entry.Click += (_, _) => ChooseEntry();
@@ -130,7 +127,7 @@ internal sealed class MainForm : Form
         var header = new Panel { Dock = DockStyle.Fill, BackColor = Palette.Shell, Margin = Padding.Empty };
         header.Paint += (_, e) => { using var pen = new Pen(Palette.Border); e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1); };
         var headerLayout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26, 12, 26, 12), ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
-        headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56)); headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
+        headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56)); headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 254));
         headerLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var brand = new BrandMark { Size = new Size(42, 42), Anchor = AnchorStyles.Left, Margin = Padding.Empty };
         var heading = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1, Margin = new Padding(0, 0, 20, 0) };
@@ -139,9 +136,13 @@ internal sealed class MainForm : Form
         var title = new Label { Text = "轻启", Font = new Font(Font.FontFamily, 22, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 0, 14, 0) };
         headingLine.Controls.Add(title); heading.Controls.Add(headingLine, 0, 0);
         rootLabel.Dock = DockStyle.Fill; rootLabel.Margin = Padding.Empty; rootLabel.ForeColor = Palette.Muted; rootLabel.AutoEllipsis = true;
-        rootLabel.Font = new Font(Font.FontFamily, 9); rootLabel.Text = "尚未关联软件根目录";
+        rootLabel.Font = new Font(Font.FontFamily, 9); rootLabel.Text = "软件保留原位置，集中管理启动入口";
         heading.Controls.Add(rootLabel, 0, 1); chooseRoot.Anchor = AnchorStyles.Right; chooseRoot.Margin = Padding.Empty;
-        headerLayout.Controls.Add(brand, 0, 0); headerLayout.Controls.Add(heading, 1, 0); headerLayout.Controls.Add(chooseRoot, 2, 0);
+        var headerActions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        headerActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45)); headerActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        chooseRoot.Anchor = addSoftware.Anchor = AnchorStyles.None; addSoftware.Margin = new Padding(8, 0, 0, 0);
+        headerActions.Controls.Add(chooseRoot, 0, 0); headerActions.Controls.Add(addSoftware, 1, 0);
+        headerLayout.Controls.Add(brand, 0, 0); headerLayout.Controls.Add(heading, 1, 0); headerLayout.Controls.Add(headerActions, 2, 0);
         header.Controls.Add(headerLayout); layout.Controls.Add(header, 0, 0);
 
         var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26, 12, 26, 10), ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
@@ -180,17 +181,9 @@ internal sealed class MainForm : Form
         listHeading.Controls.Add(new Label { Text = "软件库", Dock = DockStyle.Fill, Font = new Font(Font.FontFamily, 12, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
         listSummary.Dock = DockStyle.Fill; listSummary.TextAlign = ContentAlignment.MiddleRight; listSummary.ForeColor = Palette.Muted; listSummary.Font = new Font(Font.FontFamily, 9);
         listHeading.Controls.Add(listSummary, 1, 0); listLayout.Controls.Add(listHeading, 0, 0);
-        var filters = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty, Padding = new Padding(6, 0, 6, 8) };
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.4f)); filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f)); filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
+        var filters = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, Padding = new Padding(6, 0, 6, 8) };
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60)); filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
         filters.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layoutMode.Dock = DockStyle.Fill; layoutMode.AccessibleName = "软件目录结构";
-        layoutMode.Items.AddRange(new object[] { "按分类放软件", "直接放软件" }); layoutMode.SelectedIndex = (int)store.Settings.Layout;
-        layoutMode.SelectedIndexChanged += async (_, _) => {
-            if (scanning || processingAction || layoutMode.SelectedIndex < 0) return;
-            store.Settings.Layout = (LibraryLayout)layoutMode.SelectedIndex; sizes.Clear(); items.Clear();
-            try { Save(); } catch (Exception ex) { ShowError(ex); }
-            await ScanAsync();
-        };
         sortMode.Dock = DockStyle.Fill; sortMode.AccessibleName = "软件排列顺序";
         sortMode.Items.AddRange(new object[] { "按使用排序", "按名字排序" }); sortMode.SelectedIndex = (int)store.Settings.Sort;
         sortMode.SelectedIndexChanged += (_, _) => {
@@ -199,7 +192,7 @@ internal sealed class MainForm : Form
             try { Save(); } catch (Exception ex) { ShowError(ex); }
             RenderRows();
         };
-        filters.Controls.Add(categories, 0, 0); filters.Controls.Add(layoutMode, 1, 0); filters.Controls.Add(sortMode, 2, 0); listLayout.Controls.Add(filters, 0, 1);
+        filters.Controls.Add(categories, 0, 0); filters.Controls.Add(sortMode, 1, 0); listLayout.Controls.Add(filters, 0, 1);
         var listPanel = new Panel { Dock = DockStyle.Fill, BackColor = Palette.Surface, Margin = Padding.Empty };
         grid.Dock = DockStyle.Fill; grid.RowHeadersVisible = false;
         grid.AllowUserToAddRows = false; grid.AllowUserToDeleteRows = false; grid.AllowUserToResizeRows = false; grid.MultiSelect = false;
@@ -225,9 +218,9 @@ internal sealed class MainForm : Form
 
         var detail = new SurfacePanel { Dock = DockStyle.Fill, BackColor = Palette.Surface, Margin = Padding.Empty, Padding = new Padding(20, 16, 20, 14) };
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
-        var detailLayout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 8, Margin = Padding.Empty };
+        var detailLayout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 7, Margin = Padding.Empty };
         detailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (int h in new[] { 90, 52, 32, 24, 52, 24, 92, 132 }) detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        foreach (int h in new[] { 90, 52, 32, 24, 52, 24, 92 }) detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         selectedIcon.Size = selectedIcon.MinimumSize = new Size(64, 64); selectedIcon.Anchor = AnchorStyles.Left; selectedIcon.Margin = new Padding(0, 0, 0, 8);
         var identity = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
         identity.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 82)); identity.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -259,15 +252,15 @@ internal sealed class MainForm : Form
             selectedPictures[index] = box; images.Controls.Add(box, index, 0);
         }
         detailLayout.Controls.Add(images);
-        var actions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Margin = Padding.Empty };
+        var actions = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 176, ColumnCount = 2, RowCount = 4, Margin = Padding.Empty };
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        for (int i = 0; i < 3; i++) actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+        for (int i = 0; i < 4; i++) actions.RowStyles.Add(new RowStyle(SizeType.Percent, 25));
         int actionIndex = 0;
-        foreach (var button in new[] { launch, open, entry, rename, measure, uninstall }) {
+        foreach (var button in new[] { launch, open, entry, rename, relocate, measure, remove, uninstall }) {
             button.Dock = DockStyle.Fill; button.Margin = new Padding(0, 4, actionIndex % 2 == 0 ? 8 : 0, 4);
             actions.Controls.Add(button, actionIndex % 2, actionIndex / 2); actionIndex++;
         }
-        detailLayout.Controls.Add(actions); scroll.Controls.Add(detailLayout); detail.Controls.Add(scroll);
+        scroll.Controls.Add(detailLayout); detail.Controls.Add(scroll); detail.Controls.Add(actions);
         body.Controls.Add(detail, 1, 0); layout.Controls.Add(body, 0, 2);
 
         footer.Dock = DockStyle.Fill; footer.Padding = new Padding(28, 0, 16, 0); footer.TextAlign = ContentAlignment.MiddleLeft;
@@ -331,18 +324,19 @@ internal sealed class MainForm : Form
 
     private async Task ChooseRootAsync()
     {
-        using var dialog = new FolderBrowserDialog { Description = "选择软件根目录", UseDescriptionForTitle = true, ShowNewFolderButton = true, SelectedPath = store.Settings.LibraryRoot ?? "" };
+        if (scanning || processingAction) return;
+        using var dialog = new LibraryFolderDialog(store.Settings);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        if (LibraryService.LibraryRootProblem(dialog.SelectedPath) is string problem) { ShowError(new IOException(problem)); return; }
-        store.Settings.LibraryRoot = Path.GetFullPath(dialog.SelectedPath); sizes.Clear();
-        store.Settings.LibraryRootIdentity = LibraryService.TryGetDirectoryId(store.Settings.LibraryRoot);
+        store.Settings.LibraryRoot = dialog.ChosenRoot; store.Settings.ScanLibrary = dialog.ScanEnabled;
+        store.Settings.Layout = dialog.ChosenLayout; sizes.Clear();
+        store.Settings.LibraryRootIdentity = string.IsNullOrWhiteSpace(dialog.ChosenRoot) ? null : LibraryService.TryGetDirectoryId(dialog.ChosenRoot);
         try { Save(); } catch (Exception ex) { ShowError(ex); }
         ConfigureWatcher(); await ScanAsync();
     }
     private void ConfigureWatcher()
     {
         watcher?.Dispose(); watcher = null;
-        var root = store.Settings.LibraryRoot; if (string.IsNullOrEmpty(root)) return;
+        var root = store.Settings.LibraryRoot; if (!store.Settings.ScanLibrary || string.IsNullOrEmpty(root)) return;
         try {
             if (!Directory.Exists(root) || LibraryService.LibraryRootProblem(root) is not null) return;
             watcher = new FileSystemWatcher(root) { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName | NotifyFilters.LastWrite, InternalBufferSize = 32768 };
@@ -357,35 +351,22 @@ internal sealed class MainForm : Form
     {
         lock (changesLock) { if (!watcherDirty) firstChange = DateTime.UtcNow; lastChange = DateTime.UtcNow; watcherDirty = true; changedPaths.Add(path); }
     }
-    private async Task ScanAsync()
+    private async Task ScanAsync(bool discoverEntries = true)
     {
-        var root = store.Settings.LibraryRoot; if (scanning || closed || string.IsNullOrWhiteSpace(root)) return;
+        var root = store.Settings.LibraryRoot; if (scanning || closed) return;
         scanning = true; lastPeriodicScan = DateTime.UtcNow; refresh.Enabled = chooseRoot.Enabled = false; UpdateSelection(); int generation = ++scanGeneration;
         SetStatus("正在检查软件目录…");
         try {
-            if (store.Settings.LibraryRootIdentity is string expected && Directory.Exists(root)
-                && LibraryService.TryGetDirectoryId(root) is string actual && actual != expected)
-            {
-                rootAvailable = false; SetStatus("根目录身份已变化，请重新选择软件根目录");
-                SetEmpty("根目录需要重新确认", root); return;
-            }
             HashSet<string> changed;
             lock (changesLock) { changed = new HashSet<string>(changedPaths, StringComparer.OrdinalIgnoreCase); changedPaths.Clear(); watcherDirty = false; }
             if (watcherError) sizes.Clear();
             foreach (var key in sizes.Keys.ToArray()) if (changed.Any(path => string.Equals(path, root, StringComparison.OrdinalIgnoreCase) || string.Equals(path, key, StringComparison.OrdinalIgnoreCase) || LibraryService.IsPathInside(key, path) || LibraryService.IsPathInside(path, key))) sizes.Remove(key);
-            var result = await Task.Run(() => library.Scan(root, lifetime.Token)); if (closed) return;
-            rootLabel.Text = root; chooseRoot.Text = "更换软件根目录";
-            rootAvailable = result.RootAvailable;
-            if (!result.RootAvailable) {
-                if (result.Items.Count > 0 || items.Count == 0) { items.Clear(); items.AddRange(result.Items); }
-                RenderCategories(); RenderRows();
-                SetStatus("根目录不可用 · 保留已有列表与配置，目录恢复后会重试");
-                if (items.Count == 0) SetEmpty("根目录暂时不可用", root + "\r\n已有配置已保留，请检查磁盘或目录后刷新。");
-                launch.Enabled = uninstall.Enabled = false; return;
-            }
+            if (store.Settings.LocationsVersion < 1) store.BackupBeforeLocationUpgrade();
+            var result = await Task.Run(() => library.ScanLocations(lifetime.Token, discoverEntries)); if (closed) return;
+            rootLabel.Text = "软件保留原位置，集中管理启动入口";
             items.Clear(); items.AddRange(result.Items);
             foreach (var app in items) {
-                if (sizes.TryGetValue(app.StoragePath, out var cached) && cached.AppId == app.Id && DateTime.Now - cached.Value.CalculatedAt < TimeSpan.FromSeconds(60)) ApplySize(app, cached.Value);
+                if (sizes.TryGetValue(app.StoragePath, out var cached) && cached.AppId == app.Id) ApplySize(app, cached.Value);
                 else { sizes.Remove(app.StoragePath); app.SizeBytes = null; app.SizeCalculatedAt = null; app.SizeIncomplete = false; }
             }
             Save(); RenderCategories(); RenderRows();
@@ -434,7 +415,7 @@ internal sealed class MainForm : Form
         if (grid.Rows.Count > 0 && oldTop >= 0) grid.FirstDisplayedScrollingRowIndex = topRow?.Index ?? Math.Min(oldTop, grid.Rows.Count - 1);
         grid.HorizontalScrollingOffset = horizontalOffset;
         updatingGrid = false;
-        if (items.Count == 0) SetEmpty("暂无软件", store.Settings.Layout == LibraryLayout.Direct ? "将完整的软件文件夹放入当前软件目录。" : "将软件文件夹放入分类目录。");
+        if (items.Count == 0) SetEmpty("暂无软件", "点击右上角“添加软件”，选择软件文件夹或 EXE。");
         else if (visible.Length == 0) SetEmpty("没有匹配的软件", "");
         else { empty.Visible = false; grid.Visible = true; }
         UpdateSelection();
@@ -447,7 +428,7 @@ internal sealed class MainForm : Form
     private string StatusText(SoftwareItem app)
     {
         if (states.TryGetValue(app.Id, out var state)) { if (state.IsRunning) return state.IsUncertain ? "运行中 · 部分未知" : $"运行中 · {state.ProcessCount} 进程"; if (state.IsUncertain) return "未知 · 未完全跟踪"; }
-        if (app.DiscoveryWarning != null) return "目录需检查";
+        if (app.DiscoveryWarning != null) return "位置需检查";
         if (app.EntryPath == null) return app.CandidateEntries.Count == 0 ? "未找到启动入口" : "待选择主程序";
         return "未跟踪运行";
     }
@@ -458,9 +439,12 @@ internal sealed class MainForm : Form
     {
         if (closed) return;
         residueHistory.Enabled = !scanning && !processingAction;
-        chooseRoot.Enabled = refresh.Enabled = layoutMode.Enabled = !scanning && !processingAction;
-        var app = Selected; bool has = app != null, canEdit = has && rootAvailable && !scanning && !processingAction;
+        chooseRoot.Enabled = refresh.Enabled = addSoftware.Enabled = !scanning && !processingAction;
+        var app = Selected; bool has = app != null, canEdit = has && !scanning && !processingAction;
         foreach (var b in new[] { launch, open, entry, measure, uninstall, rename }) b.Enabled = canEdit;
+        relocate.Enabled = remove.Enabled = canEdit;
+        if (app is not null && !LibraryService.IsCurrentSoftwareItem(app.FolderPath, app))
+            launch.Enabled = open.Enabled = entry.Enabled = measure.Enabled = uninstall.Enabled = false;
         launchStopsRunning = app != null && states.TryGetValue(app.Id, out var tracked) && tracked.IsRunning;
         launch.Text = launchStopsRunning ? "停止" : "启动"; launch.AccessibleName = launch.Text;
         if (launchStopsRunning) launch.Enabled = !processingAction;
@@ -473,10 +457,8 @@ internal sealed class MainForm : Form
             selectedDescription.Text = description;
         selectedDescription.ForeColor = string.IsNullOrWhiteSpace(app.Preference.Description) ? Palette.Muted : Palette.Ink;
         selectedEntry.Text = app.EntryPath == null ? "入口：未设置" : "入口：" + app.Preference.EntryRelativePath + (app.Preference.Arguments.Length == 0 ? "" : "  " + app.Preference.Arguments);
-        selectedSize.Text = (app.IsSingleFile ? "文件大小：" : "文件夹大小：") + (app.SizeCalculatedAt is DateTime ? SizeText(app) + (app.SizeIncomplete ? "（统计不完整）" : "") : "计算中…");
-        uninstall.Text = app.IsSingleFile ? "删除 EXE" : "卸载";
-        if (app.DiscoveryWarning is string w) selectedSize.Text += " · " + w;
-        entry.Enabled = canEdit;
+        selectedSize.Text = (app.IsSingleFile ? "文件大小：" : "文件夹大小：") + (app.SizeCalculatedAt is DateTime ? SizeText(app) + (app.SizeIncomplete ? "（统计不完整）" : "") : app.DiscoveryWarning is null ? "计算中…" : "暂不可用");
+        uninstall.Text = "卸载";
     }
 
     private void UpdatePictures(string? first, string? second)
@@ -520,7 +502,7 @@ internal sealed class MainForm : Form
     {
         foreach (var app in items.ToArray()) {
             if (closed || generation != scanGeneration) return;
-            if (app.SizeBytes == null) await MeasureOneAsync(app, false, generation);
+            if (app.SizeBytes == null && LibraryService.IsCurrentSoftwareItem(app.FolderPath, app)) await MeasureOneAsync(app, false, generation);
         }
     }
     private async Task MeasureOneAsync(SoftwareItem app, bool userRequested, int? expectedGeneration = null)
@@ -541,6 +523,7 @@ internal sealed class MainForm : Form
         bool ownsAction = !processingAction;
         if (ownsAction) { processingAction = true; UpdateSelection(); }
         try {
+            if (!app.IsSingleFile) app.CandidateEntries = library.GetLocation(app.Id, lifetime.Token).CandidateEntries;
             using var dialog = new EntryDialog(app); if (dialog.ShowDialog(this) != DialogResult.OK) return false;
             app.Preference.EntryRelativePath = dialog.ChosenEntry; app.Preference.Arguments = dialog.Arguments; app.Preference.WorkingDirectoryRelative = dialog.WorkingDirectory;
             Save(); RenderRows(); SetStatus("已保存启动入口 · " + app.Name); return true;
@@ -554,12 +537,13 @@ internal sealed class MainForm : Form
         try {
             using var dialog = new RenameDialog(app, pictureStore);
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            string? previousName = app.Preference.DisplayName, previousDescription = app.Preference.Description;
+            string? previousName = app.Preference.DisplayName, previousDescription = app.Preference.Description, previousCategory = app.Preference.UserCategory;
             string? previousPicture1 = app.Preference.Picture1, previousPicture2 = app.Preference.Picture2;
             var created = new List<string>();
             try {
                 app.SetDisplayName(dialog.ChosenName);
                 app.Preference.Description = string.IsNullOrWhiteSpace(dialog.ChosenDescription) ? null : dialog.ChosenDescription;
+                app.Preference.UserCategory = dialog.ChosenCategory;
                 string? ResolvePicture(PictureChoice? choice) {
                     if (choice is null) return null;
                     if (choice.Bytes is null) return choice.StoredName;
@@ -570,11 +554,13 @@ internal sealed class MainForm : Form
                 Save();
             } catch {
                 app.Preference.DisplayName = previousName; app.Preference.Description = previousDescription;
+                app.Preference.UserCategory = previousCategory;
                 app.Preference.Picture1 = previousPicture1; app.Preference.Picture2 = previousPicture2;
                 foreach (string name in created) pictureStore.DeleteNewCopy(name);
                 throw;
             }
-            RenderRows(); SetStatus("已保存软件资料 · " + app.DisplayName);
+            app.Category = string.IsNullOrWhiteSpace(app.Preference.UserCategory) ? "未分类" : app.Preference.UserCategory;
+            RenderCategories(); RenderRows(); SetStatus("已保存软件资料 · " + app.DisplayName);
         } catch (Exception ex) { ShowError(ex); }
         finally { processingAction = false; UpdateSelection(); }
     }
@@ -584,8 +570,7 @@ internal sealed class MainForm : Form
         processingAction = true; UpdateSelection();
         try {
             if (app.EntryPath == null && !ChooseEntry(app)) return;
-            string? root = store.Settings.LibraryRoot;
-            if (root == null || !LibraryService.IsCurrentSoftwareItem(root, app))
+            if (!LibraryService.IsCurrentSoftwareItem(app.FolderPath, app))
                 throw new InvalidOperationException("目标软件目录已变化，请刷新列表后重新选择；本次没有启动其他软件。");
             var status = await Task.Run(() => processes.GetState(app.Id));
             if (status.IsRunning) { MessageBox.Show(this, "此软件已由本次管理器启动。首版每个软件同时跟踪一个运行组，请使用已经打开的窗口。", "软件正在运行", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
@@ -621,27 +606,24 @@ internal sealed class MainForm : Form
     }
     private async Task UninstallAsync()
     {
-        var app = Selected; var root = store.Settings.LibraryRoot;
-        if (app == null || string.IsNullOrEmpty(root) || processingAction || scanning) return;
+        var app = Selected;
+        if (app == null || processingAction || scanning) return;
+        var root = store.Settings.Locations.GetValueOrDefault(app.Id)?.LegacyLibraryRoot ?? app.FolderPath;
         processingAction = true; UpdateSelection();
         try {
             var status = await Task.Run(() => processes.GetState(app.Id));
             if (status.IsRunning || status.IsUncertain) { MessageBox.Show(this, "请先停止此软件。若跟踪状态未知，请确认进程已退出后重新打开管理器。", "软件仍在运行或状态未知", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-            if (app.IsSingleFile)
-            {
-                if (MessageBox.Show(this, $"仅将这个 EXE 移入回收站：\r\n{app.SingleFilePath}\r\n\r\n同目录的其他文件会保留。确认继续？", "删除单 EXE", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                { await Task.Run(() => uninstaller.RecycleSingleFile(root, app)); SetStatus("已移入回收站 · " + app.DisplayName); }
-                return;
-            }
+            if (!LibraryService.IsCurrentSoftwareItem(app.FolderPath, app)) throw new IOException("位置已变化，请先重新定位。");
             if(await HandlePreviousMigrationAsync(root,app))return;
             SetStatus("正在识别当前软件的卸载方式…");
             var registrations = await Task.Run(() => uninstaller.GetRegistrations());
             var detection=await Task.Run(()=>new SoftwareDetectionService().Detect(app,registrations,migration.GetForItem(app)));
             using var dialog = new UninstallDialog(app,detection.Candidates.ToList(),registrations,detection.Proposal); if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            string operation = dialog.ChosenKind == AppKind.Portable ? $"将整个软件文件夹移入回收站：\r\n{app.FolderPath}\r\n\r\n其中的配置和个人数据也会移走。" : $"启动以下软件的正规卸载程序：\r\n软件：{app.Name}\r\n软件目录：{app.FolderPath}\r\n卸载记录：{dialog.Registration!.DisplayName}\r\n登记命令：{dialog.Registration.Command}";
+            if (dialog.ChosenKind == AppKind.Portable && !app.IsSingleFile) ValidateFolderRemoval(app);
+            string operation = dialog.ChosenKind == AppKind.Portable ? app.IsSingleFile ? $"仅将这个 EXE 移入回收站：\r\n{app.SingleFilePath}\r\n\r\n同目录的其他文件会保留。" : $"将整个软件文件夹移入回收站：\r\n{app.FolderPath}\r\n\r\n其中的配置和个人数据也会移走。" : $"启动以下软件的正规卸载程序：\r\n软件：{app.Name}\r\n软件目录：{app.FolderPath}\r\n卸载记录：{dialog.Registration!.DisplayName}\r\n登记命令：{dialog.Registration.Command}";
             if (MessageBox.Show(this, operation + "\r\n\r\n确认继续？", "确认卸载", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             if (!LibraryService.IsCurrentSoftwareItem(root, app)) throw new InvalidOperationException("目标软件目录已变化，请刷新并重新核对卸载对象。");
-            if(dialog.ChosenKind==AppKind.Installed&&migration.GetForItem(app) is null) {
+            if(!app.IsSingleFile&&dialog.ChosenKind==AppKind.Installed&&migration.GetForItem(app) is null) {
                 var selected=dialog.Registration!;
                 string? original=MigrationService.SuggestOriginalDirectory(selected)??(detection.Proposal.Registration?.Id==selected.Id?detection.OriginalDirectory:null);
                 if(original is null&&app.EntryPath is{} main)original=await Task.Run(()=>{var evidence=MsiEntryReader.Find(selected,main);return evidence is null?null:Path.GetDirectoryName(evidence.OriginalPath);});
@@ -657,7 +639,8 @@ internal sealed class MainForm : Form
                 await Task.Run(() => migration.ValidateForUninstall(root, app, dialog.Registration!));
             }
             app.Preference.Kind = dialog.ChosenKind; app.Preference.UninstallRegistryId = dialog.Registration?.Id; Save();
-            if (dialog.ChosenKind == AppKind.Portable) { await Task.Run(() => uninstaller.RecyclePortable(root, app)); SetStatus("已移入回收站 · " + app.Name); }
+            if (dialog.ChosenKind == AppKind.Portable) { await Task.Run(() => uninstaller.RecyclePortable(app.Layout == LibraryLayout.Located ? app.FolderPath : root, app)); library.RemoveLocation(app.Id); Save(); SetStatus("已移入回收站 · " + app.Name); }
+            else if (app.IsSingleFile) await UninstallExecutableAsync(app, dialog.Registration!);
             else {
                 var snapshot = await Task.Run(() => residue.CaptureSnapshot(app, dialog.Registration!), lifetime.Token);
                 var pending = new ResidueScanResult(snapshot, DateTimeOffset.Now, UninstallCompletionState.Pending, false,
@@ -703,7 +686,7 @@ internal sealed class MainForm : Form
                     && await Task.Run(() => migration.CanRecycleRemainder(root, app))) {
                     var answer = MessageBox.Show(this, "原产品卸载登记已移除，迁入目录仍有文件。请先确认正规卸载器已经结束。\r\n\r\n是否将本次关联的整个迁入目录移入回收站？其中的配置和个人数据也会移走。\r\n" + app.FolderPath,
                         "迁入软件剩余文件", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-                    if (answer == DialogResult.Yes) await Task.Run(() => migration.RecycleRemainder(root, app));
+                    if (answer == DialogResult.Yes) { ValidateFolderRemoval(app); await Task.Run(() => migration.RecycleRemainder(root, app)); }
                 }
                 string migrationResult = await Task.Run(() => migration.FinishUninstall(root, app));
                 result = await Task.Run(() => residue.Scan(snapshot, observation, lifetime.Token), lifetime.Token);
@@ -727,6 +710,7 @@ internal sealed class MainForm : Form
         if(!await Task.Run(()=>migration.CanRecycleRemainder(root,app)))return false;
         if(MessageBox.Show(this,"原产品登记已移除。是否将剩余软件文件夹移入回收站？其中的配置和个人数据也会移走。\r\n"+app.FolderPath,"清理卸载剩余文件",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return true;
         var snapshot=ResidueSnapshot.Create(app.Name,existing.TargetPath,Path.Combine(existing.TargetPath,existing.MainRelativePath),existing.Registration);
+        ValidateFolderRemoval(app);
         await Task.Run(()=>migration.RecycleRemainder(root,app));
         string message=await Task.Run(()=>migration.FinishUninstall(root,app));
         var report=await Task.Run(()=>residue.Scan(snapshot));string path=SaveResidueReport(report);SetStatus(message);ShowResidueReport(report,path);return true;

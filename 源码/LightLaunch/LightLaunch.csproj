@@ -5,7 +5,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.1.14</Version>
+    <Version>0.1.15</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>LightLaunch.ico</ApplicationIcon>
     <AssemblyName>LightLaunch</AssemblyName>

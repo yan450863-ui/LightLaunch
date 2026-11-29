@@ -1,7 +1,7 @@
 namespace LightLaunch;
 
 public enum AppKind { Unknown, Portable, Installed }
-public enum LibraryLayout { Categorized, Direct }
+public enum LibraryLayout { Categorized, Direct, Located }
 public enum LibrarySort { Recent, Name }
 public sealed class AppPreference
 {
@@ -16,9 +16,21 @@ public sealed class AppPreference
     public string? WorkingDirectoryRelative { get; set; }
     public AppKind Kind { get; set; }
     public string? UninstallRegistryId { get; set; }
+    public string? UserCategory { get; set; }
+}
+public sealed class SoftwareLocation
+{
+    public string Path { get; set; } = "";
+    public bool SingleFile { get; set; }
+    public string? FileIdentity { get; set; }
+    public string? LegacyLibraryRoot { get; set; }
 }
 public sealed class LauncherSettings
 {
+    public int LocationsVersion { get; set; }
+    public bool ScanLibrary { get; set; }
+    public Dictionary<string, SoftwareLocation> Locations { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> IgnoredLocations { get; set; } = new();
     public LibraryLayout Layout { get; set; }
     public LibrarySort Sort { get; set; } = LibrarySort.Recent;
     public string? LibraryRoot { get; set; }
@@ -29,6 +41,7 @@ public sealed class LauncherSettings
 }
 public sealed class SoftwareItem
 {
+    public string? FileIdentity { get; set; }
     public LibraryLayout Layout { get; set; }
     public string Id { get; set; } = "";
     public string? SingleFilePath { get; set; }

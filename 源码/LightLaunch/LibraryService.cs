@@ -4,7 +4,7 @@ using Microsoft.Win32.SafeHandles;
 namespace LightLaunch;
 
 /// <summary>Discovers software without launching or modifying anything in its folders.</summary>
-public sealed class LibraryService
+public sealed partial class LibraryService
 {
     public static string? LibraryRootProblem(string root)
     {
@@ -65,7 +65,7 @@ public sealed class LibraryService
         var items = new List<SoftwareItem>();
         void AddSingleFile(string path, string categoryName)
         {
-            if (!IsSafeStandaloneFile(normalizedRoot, path, _settings.Layout)) return;
+            if (!IsSafeStandaloneFile(normalizedRoot, path, _settings.Layout) || !IsMainCandidate(path)) return;
             string id = GetOrRememberIdentity(path);
             var preference = GetPreference(id); preference.SingleFile = true;
             preference.EntryRelativePath = Path.GetFileName(path);
@@ -118,11 +118,12 @@ public sealed class LibraryService
                     continue;
                 }
 
+                var appWarnings = new WarningList();
+                List<string> candidates = FindEntries(folder, appWarnings, token, out bool complete);
+                if (complete && !candidates.Any(IsMainCandidate)) continue;
                 string id = GetOrRememberIdentity(folder);
                 AppPreference preference = GetPreference(id);
                 preference.SingleFile = false;
-                var appWarnings = new WarningList();
-                List<string> candidates = FindEntries(folder, appWarnings, token, out bool complete);
                 SanitizePreference(folder, preference, candidates, complete, appWarnings);
                 if (preference.EntryRelativePath is null && complete && RecommendEntry(folder, candidates) is string recommended)
                     preference.EntryRelativePath = Path.GetRelativePath(folder, recommended);
@@ -238,6 +239,9 @@ public sealed class LibraryService
 
     public static bool IsSafeSoftwareFolder(string root, string folder, LibraryLayout layout = LibraryLayout.Categorized)
     {
+        if (layout == LibraryLayout.Located)
+            return TryNormalize(root, out var bound) && TryNormalize(folder, out var target)
+                && Paths.Equals(bound, target) && LibraryRootProblem(target) is null && HasNoReparseAncestors(target, true);
         if (LibraryRootProblem(root) is not null || !TryNormalize(root, out string normalizedRoot) || !TryNormalize(folder, out string normalizedFolder)
             || !HasLayoutDepth(normalizedRoot, normalizedFolder, layout)) return false;
         return HasNoReparseAncestors(normalizedRoot, true) && HasNoReparseAncestors(normalizedFolder, true);
@@ -253,6 +257,15 @@ public sealed class LibraryService
 
     public static bool IsCurrentSoftwareItem(string root, SoftwareItem item)
     {
+        if (item.Layout == LibraryLayout.Located)
+        {
+            bool safe = item.IsSingleFile
+                ? Paths.Equals(Path.GetDirectoryName(item.SingleFilePath!), item.FolderPath)
+                    && IsSafeEntryPath(item.FolderPath, item.SingleFilePath!)
+                : LibraryRootProblem(item.FolderPath) is null && HasNoReparseAncestors(item.FolderPath, true);
+            string? identity = TryGetDirectoryId(item.StoragePath);
+            return safe && identity is not null && Paths.Equals(identity, item.FileIdentity ?? item.Id);
+        }
         if (item.SingleFilePath is string file)
         {
             if (!IsSafeStandaloneFile(root, file, item.Layout) || !Paths.Equals(Path.GetDirectoryName(file), item.FolderPath)) return false;
@@ -439,6 +452,10 @@ public sealed class LibraryService
         if (topLevel.Length == 1) return topLevel[0];
         return programs.Length == 1 ? programs[0] : null;
     }
+
+    private static bool IsMainCandidate(string path) => !LooksLikeMaintenanceEntry(path)
+        && !new[] { "java", "javaw", "javaws", "dotnet", "crashpad_handler", "createdump", "update", "updater" }
+            .Contains(Path.GetFileNameWithoutExtension(path), Paths);
 
     private static bool LooksLikeAuxiliaryEntry(string folder, string path)
     {

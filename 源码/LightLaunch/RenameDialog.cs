@@ -3,24 +3,29 @@ namespace LightLaunch;
 internal sealed class RenameDialog : Form
 {
     private readonly TextBox name = new() { Dock = DockStyle.Fill, MaxLength = 120 };
+    private readonly TextBox category = new() { Dock = DockStyle.Fill, MaxLength = 60 };
     private readonly TextBox description = new() { Dock = DockStyle.Fill, MaxLength = 500, Multiline = true, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical };
     private readonly PictureChoice?[] pictures = new PictureChoice?[2];
     private readonly PictureBox[] pictureBoxes = new PictureBox[2];
     private readonly SoftwarePictures pictureStore;
     public string ChosenName => name.Text;
     public string ChosenDescription => description.Text.Trim();
+    public string? ChosenCategory => string.IsNullOrWhiteSpace(category.Text) ? null : category.Text.Trim();
     public PictureChoice?[] ChosenPictures => (PictureChoice?[])pictures.Clone();
     public RenameDialog(SoftwareItem item, SoftwarePictures pictureStore)
     {
         this.pictureStore = pictureStore;
-        Palette.Style(this, "编辑软件资料", new Size(600, 570));
-        var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), RowCount = 7, ColumnCount = 1 };
+        Palette.Style(this, "编辑软件资料", new Size(600, 640));
+        var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), RowCount = 9, ColumnCount = 1 };
+        body.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); body.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         body.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); body.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         body.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         body.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); body.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
         body.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
         body.Controls.Add(new Label { Text = "软件显示名称", Dock = DockStyle.Fill });
         name.Text = item.DisplayName; body.Controls.Add(name);
+        body.Controls.Add(new Label { Text = "分类（可选）", Dock = DockStyle.Fill });
+        category.Text = item.Preference.UserCategory ?? (item.Category == "未分类" ? "" : item.Category); body.Controls.Add(category);
         body.Controls.Add(new Label { Text = "软件简介", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft });
         description.Text = item.Preference.Description ?? ""; body.Controls.Add(description);
         body.Controls.Add(new Label { Text = "软件图片（最多两张）", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft });

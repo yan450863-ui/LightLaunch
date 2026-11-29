@@ -26,6 +26,8 @@ jobs:
         run: dotnet run --project ./测试/残留检测验证/ResidueChecks.csproj -c Release
       - name: Check software folders, standalone EXEs and aliases
         run: dotnet run --project ./测试/目录入口验证/DirectoryChecks.csproj -c Release
+      - name: Check independent locations and legacy settings migration
+        run: dotnet run --project ./测试/位置管理验证/LocatedChecks.csproj -c Release
       - name: Package committed source and self-contained Windows build
         run: ./源码/打包发布.ps1
       - name: Verify actual CMD entry from extracted upgrade ZIP
